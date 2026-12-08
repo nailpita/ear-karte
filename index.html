@@ -134,6 +134,9 @@
   .camBar{position:absolute;left:0;right:0;bottom:max(20px,env(safe-area-inset-bottom));display:flex;justify-content:center;align-items:center;gap:28px;}
   .camShot{width:72px;height:72px;border-radius:50%;background:#fff;border:5px solid rgba(255,255,255,.5);background-clip:padding-box;cursor:pointer;}
   .camBar .btn{background:rgba(0,0,0,.55);}
+  .camWidth{position:absolute;left:16px;right:16px;bottom:calc(max(20px,env(safe-area-inset-bottom)) + 92px);display:flex;align-items:center;gap:10px;color:#fff;font-size:13px;font-weight:700;background:rgba(0,0,0,.55);border-radius:12px;padding:8px 12px;}
+  .camWidth input{flex:1;min-width:0;accent-color:#fff;height:28px;}
+  .camWidth span{white-space:nowrap;}
   .earStage .lm{position:absolute;transform:translate(-50%,-50%);width:22px;height:22px;border-radius:50%;background:#2b6cb0;color:#fff;font-size:13px;font-weight:700;line-height:22px;text-align:center;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5);pointer-events:none;}
   .alignMsg{font-size:14px;font-weight:700;color:#b85c7a;margin:4px 0 6px;line-height:1.5;}
   .consent{display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-bottom:8px;}
@@ -648,7 +651,8 @@ async function openEarCamera(side){
   }
   const wrap = document.createElement('div'); wrap.className='camWrap';
   wrap.innerHTML = `<video playsinline autoplay muted></video><svg></svg>
-    <div class="camMsg">${side==='right'?'右耳':'左耳'}を点線の枠に合わせてください。<br>青い3つの丸(耳の一番上・耳たぶの一番下・耳の穴の手前の出っ張り)に耳を重ねて、近づいたり離れたりして大きさを合わせます。</div>
+    <div class="camMsg">${side==='right'?'右耳':'左耳'}を点線の枠に合わせてください。<br>青い3つの丸(耳の一番上・耳たぶの一番下・耳の穴の手前の出っ張り)に耳を重ねて、近づいたり離れたりして大きさを合わせます。耳が細いときは、下のバーで枠の幅を細くできます。</div>
+    <div class="camWidth"><span>耳が細い</span><input type="range" min="55" max="100" step="1" value="100" aria-label="枠の幅"><span>ふつう</span></div>
     <div class="camBar"><button class="btn small" type="button" data-x>やめる</button><button class="camShot" type="button" aria-label="撮影"></button><span style="width:64px"></span></div>`;
   document.body.appendChild(wrap);
   const video = wrap.querySelector('video'), svg = wrap.querySelector('svg');
@@ -661,12 +665,15 @@ async function openEarCamera(side){
   }
   video.srcObject = camStream;
   // 画面上の枠(標準座標 0-100 × 0-140)
-  let box = null;
+  let box = null, kw = 1; // kw: 枠の幅の倍率(耳が縦に細い人用)
+  const KX = (sx)=> 55 + (sx-55)*kw;
+  const slider = wrap.querySelector('.camWidth input');
+  slider.addEventListener('input', ()=>{ kw = slider.value/100; draw(); });
   function draw(){
     const W = wrap.clientWidth, H = wrap.clientHeight;
     const bh = Math.min(H*0.62, W*0.8*1.4), bw = bh/1.4;
     box = {x:(W-bw)/2, y:(H-bh)/2 - H*0.02, w:bw, h:bh};
-    const P = (sx,sy)=>{ const x = side==='right' ? sx : 100-sx; return [box.x + x/100*bw, box.y + sy/140*bh]; };
+    const P = (sx,sy)=>{ const x = side==='right' ? KX(sx) : 100-KX(sx); return [box.x + x/100*bw, box.y + sy/140*bh]; };
     // 耳の外形の目安(なめらかな曲線)
     const ear = [[65,0],[86,6],[95,28],[100,57],[90,80],[86,100],[80,124],[68,140],[48,136],[36,118],[28,96],[18,72],[10,46],[22,16],[42,3]].map(p=>P(...p));
     let d = `M${ear[0][0]},${ear[0][1]}`;
@@ -692,6 +699,10 @@ async function openEarCamera(side){
     const d = earForm[side];
     d.photo = c.toDataURL('image/jpeg', 0.8);
     d.marks = earPoints(earForm).map(k=> defaultMark(k, side)); // 枠に合わせて撮ったので初期位置がそのまま耳に合う
+    if(kw < 0.995){ // 枠を細くした場合は、細くした3つの目印に合わせて点も寄せる
+      const pts = LM_STD.map(([sx,sy])=>{ const xs = KX(sx); return [(side==='right' ? xs : 100-xs)/100, sy/140]; });
+      applyAlign(side, pts);
+    }
     d.undo = null;
     close();
     renderEarStage(side);
