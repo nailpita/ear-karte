@@ -134,6 +134,8 @@
   .camBar{position:absolute;left:0;right:0;bottom:max(20px,env(safe-area-inset-bottom));display:flex;justify-content:center;align-items:center;gap:28px;}
   .camShot{width:72px;height:72px;border-radius:50%;background:#fff;border:5px solid rgba(255,255,255,.5);background-clip:padding-box;cursor:pointer;}
   .camBar .btn{background:rgba(0,0,0,.55);}
+  .camWrap{touch-action:none;}
+  .camWrap .camStill{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;}
   .camWidth{position:absolute;left:16px;right:16px;bottom:calc(max(20px,env(safe-area-inset-bottom)) + 92px);display:flex;align-items:center;gap:10px;color:#fff;font-size:13px;font-weight:700;background:rgba(0,0,0,.55);border-radius:12px;padding:8px 12px;}
   .camWidth input{flex:1;min-width:0;accent-color:#fff;height:28px;}
   .camWidth span{white-space:nowrap;}
@@ -656,7 +658,8 @@ async function openEarCamera(side){
     <div class="camBar"><button class="btn small" type="button" data-x>やめる</button><button class="camShot" type="button" aria-label="撮影"></button><span style="width:64px"></span></div>`;
   document.body.appendChild(wrap);
   const video = wrap.querySelector('video'), svg = wrap.querySelector('svg');
-  const close = ()=>{ if(camStream){ camStream.getTracks().forEach(t=>t.stop()); camStream=null; } wrap.remove(); window.removeEventListener('resize', draw); };
+  let onResize = null;
+  const close = ()=>{ if(camStream){ camStream.getTracks().forEach(t=>t.stop()); camStream=null; } wrap.remove(); if(onResize) window.removeEventListener('resize', onResize); };
   wrap.querySelector('[data-x]').addEventListener('click', close);
   try{
     camStream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}}, audio:false});
@@ -669,7 +672,7 @@ async function openEarCamera(side){
   const KX = (sx)=> 55 + (sx-55)*kw;
   const slider = wrap.querySelector('.camWidth input');
   slider.addEventListener('input', ()=>{ kw = slider.value/100; draw(); });
-  function draw(){
+  let draw = function(){
     const W = wrap.clientWidth, H = wrap.clientHeight;
     const bh = Math.min(H*0.62, W*0.8*1.4), bw = bh/1.4;
     box = {x:(W-bw)/2, y:(H-bh)/2 - H*0.02, w:bw, h:bh};
@@ -685,20 +688,40 @@ async function openEarCamera(side){
       <path d="${d} Z" fill="none" stroke="#fff" stroke-width="2.5" stroke-dasharray="8 6"/>
       ${lm.map((p,i)=>`<circle cx="${p[0]}" cy="${p[1]}" r="9" fill="rgba(43,108,176,.85)" stroke="#fff" stroke-width="2"/>
         <text x="${p[0] + (i===2 ? (side==='right'?-14:14) : 0)}" y="${p[1] + (i===0?-16:i===1?26:5)}" fill="#fff" font-size="13" font-weight="700" text-anchor="${i===2?(side==='right'?'end':'start'):'middle'}" style="paint-order:stroke;stroke:rgba(0,0,0,.7);stroke-width:3px">${labels[i]}</text>`).join('')}`;
+  };
+  draw(); onResize = ()=>draw(); window.addEventListener('resize', onResize);
+  // ---- 撮影 → 位置あわせ(撮った写真を動かして枠に合わせ直せる) ----
+  let still = null, st = {tx:0, ty:0, z:1}, geo = null;
+  const msg = wrap.querySelector('.camMsg'), bar = wrap.querySelector('.camBar'), widthBar = wrap.querySelector('.camWidth');
+  const msgLive = msg.innerHTML, barLive = bar.innerHTML;
+  function geoNow(){ // 画面→写真の換算(object-fit:cover と同じ見え方)
+    const W = wrap.clientWidth, H = wrap.clientHeight, vw = still.width, vh = still.height, s0 = Math.max(W/vw, H/vh);
+    return {W,H,vw,vh,s0, offX:(W-vw*s0)/2, offY:(H-vh*s0)/2, cx:box.x+box.w/2, cy:box.y+box.h/2};
   }
-  draw(); window.addEventListener('resize', draw);
-  wrap.querySelector('.camShot').addEventListener('click', ()=>{
-    const vw = video.videoWidth, vh = video.videoHeight; if(!vw || !vh) return;
-    // object-fit:cover の見え方から、画面上の枠を動画の画素に換算
-    const W = wrap.clientWidth, H = wrap.clientHeight, s = Math.max(W/vw, H/vh);
-    const offX = (W - vw*s)/2, offY = (H - vh*s)/2;
-    const sx = (box.x-offX)/s, sy = (box.y-offY)/s, sw = box.w/s, sh = box.h/s;
+  function clampSt(){ // 枠が写真からはみ出さない範囲に収める
+    const g = geo = geoNow(), z = st.z;
+    const lim = (b0,bl,c,off,full,s0)=>{ const hi = (b0-c) + z*(c-off), lo = (b0+bl-c) - z*(full*s0+off-c); return [lo,hi]; };
+    const [lx,hx] = lim(box.x, box.w, g.cx, g.offX, g.vw, g.s0), [ly,hy] = lim(box.y, box.h, g.cy, g.offY, g.vh, g.s0);
+    st.tx = lx<=hx ? Math.min(hx,Math.max(lx,st.tx)) : (lx+hx)/2;
+    st.ty = ly<=hy ? Math.min(hy,Math.max(ly,st.ty)) : (ly+hy)/2;
+  }
+  function applySt(){
+    clampSt();
+    still.style.transformOrigin = `${geo.cx}px ${geo.cy}px`;
+    still.style.transform = `translate(${st.tx}px,${st.ty}px) scale(${st.z})`;
+  }
+  const baseDraw = draw;
+  draw = function(){ baseDraw(); if(still) applySt(); };
+  function finishShot(){
+    const g = geoNow(), z = st.z;
+    const sx = (g.cx + (box.x-g.cx-st.tx)/z - g.offX)/g.s0, sy = (g.cy + (box.y-g.cy-st.ty)/z - g.offY)/g.s0;
+    const sw = box.w/(z*g.s0), sh = box.h/(z*g.s0);
     const outW = Math.min(900, Math.round(sw)), outH = Math.round(outW*1.4);
     const c = document.createElement('canvas'); c.width = outW; c.height = outH;
-    c.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
+    c.getContext('2d').drawImage(still, sx, sy, sw, sh, 0, 0, outW, outH);
     const d = earForm[side];
     d.photo = c.toDataURL('image/jpeg', 0.8);
-    d.marks = earPoints(earForm).map(k=> defaultMark(k, side)); // 枠に合わせて撮ったので初期位置がそのまま耳に合う
+    d.marks = earPoints(earForm).map(k=> defaultMark(k, side)); // 枠に合わせたので初期位置がそのまま耳に合う
     if(kw < 0.995){ // 枠を細くした場合は、細くした3つの目印に合わせて点も寄せる
       const pts = LM_STD.map(([sx,sy])=>{ const xs = KX(sx); return [(side==='right' ? xs : 100-xs)/100, sy/140]; });
       applyAlign(side, pts);
@@ -706,7 +729,40 @@ async function openEarCamera(side){
     d.undo = null;
     close();
     renderEarStage(side);
-  });
+  }
+  function enterAdjust(){
+    video.style.visibility = 'hidden';
+    still.className = 'camStill'; wrap.insertBefore(still, svg);
+    st = {tx:0, ty:0, z:1};
+    msg.innerHTML = '撮った写真を<b>指でドラッグ</b>して、耳を枠に合わせ直せます(上下・左右)。<br>大きさは下のバーで直せます。合ったら「この位置でOK」を押してください。';
+    widthBar.insertAdjacentHTML('beforebegin', `<div class="camWidth camZoom"><span>小さく</span><input type="range" min="70" max="150" step="1" value="100" aria-label="写真の大きさ"><span>大きく</span></div>`);
+    wrap.querySelector('.camZoom').style.bottom = 'calc(max(20px,env(safe-area-inset-bottom)) + 148px)';
+    bar.innerHTML = `<button class="btn small" type="button" data-retake>撮り直す</button><button class="btn" type="button" data-ok style="min-width:150px;">この位置でOK</button>`;
+    wrap.querySelector('.camZoom input').addEventListener('input', e=>{ st.z = e.target.value/100; applySt(); });
+    bar.querySelector('[data-ok]').addEventListener('click', finishShot);
+    bar.querySelector('[data-retake]').addEventListener('click', ()=>{
+      still.remove(); still = null; video.style.visibility = ''; msg.innerHTML = msgLive; bar.innerHTML = barLive;
+      wrap.querySelector('.camZoom').remove(); bindLive();
+    });
+    applySt();
+  }
+  // 1本指でドラッグ → 写真が動く
+  let drag = null;
+  wrap.addEventListener('pointerdown', e=>{ if(!still || e.target.closest('.camBar,.camWidth')) return; drag = {x:e.clientX, y:e.clientY, tx:st.tx, ty:st.ty}; wrap.setPointerCapture(e.pointerId); });
+  wrap.addEventListener('pointermove', e=>{ if(!drag) return; st.tx = drag.tx + (e.clientX-drag.x); st.ty = drag.ty + (e.clientY-drag.y); applySt(); });
+  const endDrag = ()=>{ drag = null; };
+  wrap.addEventListener('pointerup', endDrag); wrap.addEventListener('pointercancel', endDrag);
+  function shoot(){
+    const vw = video.videoWidth, vh = video.videoHeight; if(!vw || !vh) return;
+    still = document.createElement('canvas'); still.width = vw; still.height = vh;
+    still.getContext('2d').drawImage(video, 0, 0, vw, vh); // シャッターの瞬間の写真を丸ごと保存
+    enterAdjust();
+  }
+  function bindLive(){
+    wrap.querySelector('.camShot').addEventListener('click', shoot);
+    wrap.querySelector('[data-x]').addEventListener('click', close);
+  }
+  bindLive();
 }
 
 function syncMarks(){
@@ -722,6 +778,52 @@ function stageHtml(photo, marks, isStatic){
     marks.map(m=>`<div class="mk" data-k="${esc(m.k)}" style="left:${(m.x*100).toFixed(2)}%;top:${(m.y*100).toFixed(2)}%"><span class="dot"></span><span class="lbl">${esc(m.k)}</span></div>`).join('')
   }</div>`;
 }
+
+
+// ===== 点のラベルが重ならないように、少しずつずらして置く =====
+// dots:[{x,y}] 点の中心(px) / sizes:[{w,h}] ラベルの大きさ / R:点の半径 → 各ラベルの中心の位置(点の中心からのずれ)
+function placeLabels(dots, sizes, W, H, R){
+  const gap = 3, hit = (a,b)=> a.x<b.x+b.w && b.x<a.x+a.w && a.y<b.y+b.h && b.y<a.y+a.h;
+  const order = dots.map((_,i)=>i).sort((a,b)=> dots[a].y-dots[b].y || dots[a].x-dots[b].x);
+  const placed = [], out = new Array(dots.length);
+  for(const i of order){
+    const {w,h} = sizes[i], d = dots[i], below = R+gap+h/2, side = R+gap+w/2, far = below+h+gap;
+    const cands = [[0,below],[0,-below],[side,0],[-side,0],[side,below],[-side,below],[side,-below],[-side,-below],[0,far],[0,-far],[side,far],[-side,far],[side,-far],[-side,-far]];
+    let best = null;
+    for(const c of cands){
+      const cx = Math.min(W-w/2, Math.max(w/2, d.x+c[0])), cy = Math.min(H-h/2, Math.max(h/2, d.y+c[1]));
+      const rect = {x:cx-w/2, y:cy-h/2, w, h};
+      if(placed.every(q=>!hit(rect,q)) && dots.every(o=>!hit(rect,{x:o.x-R,y:o.y-R,w:2*R,h:2*R}))){ best = {dx:cx-d.x, dy:cy-d.y, rect}; break; }
+    }
+    if(!best) best = {dx:0, dy:below, rect:{x:d.x-w/2, y:d.y+below-h/2, w, h}};
+    placed.push(best.rect); out[i] = {dx:best.dx, dy:best.dy};
+  }
+  return out;
+}
+function spreadLabels(stage){
+  const W = stage.clientWidth, H = stage.clientHeight; if(!W || !H) return;
+  const mks = [...stage.querySelectorAll('.mk')]; if(mks.length < 2) return;
+  const dots = mks.map(m=>({x:parseFloat(m.style.left)/100*W, y:parseFloat(m.style.top)/100*H}));
+  const lbls = mks.map(m=>m.querySelector('.lbl'));
+  const sizes = lbls.map(l=>({w:l.offsetWidth, h:l.offsetHeight}));
+  const R = (mks[0].querySelector('.dot').offsetWidth||18)/2;
+  const pos = placeLabels(dots, sizes, W, H, R);
+  mks.forEach((m,i)=>{ const l = lbls[i];
+    l.style.transform = 'none';
+    l.style.left = (m.offsetWidth/2 + pos[i].dx - sizes[i].w/2) + 'px';
+    l.style.top  = (m.offsetHeight/2 + pos[i].dy - sizes[i].h/2) + 'px'; });
+}
+function spreadAllLabels(){
+  document.querySelectorAll('.earStage').forEach(st=>{
+    const img = st.querySelector('img');
+    if(img && !img.complete){ if(!img._sp){ img._sp = 1; img.addEventListener('load', ()=>spreadLabels(st)); } return; }
+    spreadLabels(st);
+  });
+}
+let _spT = 0;
+function queueSpread(){ cancelAnimationFrame(_spT); _spT = requestAnimationFrame(spreadAllLabels); }
+new MutationObserver(queueSpread).observe(document.body, {childList:true, subtree:true});
+window.addEventListener('resize', queueSpread);
 
 function renderEarStage(side){
   const el = $(side==='right' ? 'stageRight' : 'stageLeft');
@@ -910,12 +1012,14 @@ function exportEar(v, side){
     const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
     const g = cv.getContext('2d'); g.drawImage(img,0,0);
     const r = Math.max(8, img.width/45); g.font = `700 ${Math.round(r*1.3)}px sans-serif`; g.textAlign='center';
-    (d.marks||[]).forEach(m=>{
+    const mk = d.marks||[], hh = r*1.7;
+    const lp = placeLabels(mk.map(m=>({x:m.x*cv.width, y:m.y*cv.height})), mk.map(m=>({w:g.measureText(m.k).width+10, h:hh})), cv.width, cv.height, r);
+    mk.forEach((m,i)=>{
       const x=m.x*cv.width, y=m.y*cv.height;
       g.beginPath(); g.arc(x,y,r,0,Math.PI*2); g.fillStyle='rgba(184,92,122,.85)'; g.fill(); g.lineWidth=3; g.strokeStyle='#fff'; g.stroke();
-      const w = g.measureText(m.k).width+10, h=r*1.7;
-      g.fillStyle='rgba(43,35,32,.75)'; g.fillRect(x-w/2, y+r+3, w, h);
-      g.fillStyle='#fff'; g.fillText(m.k, x, y+r+3+h*0.78);
+      const w = g.measureText(m.k).width+10, h=hh, lx = x+lp[i].dx, ly = y+lp[i].dy;
+      g.fillStyle='rgba(43,35,32,.75)'; g.fillRect(lx-w/2, ly-h/2, w, h);
+      g.fillStyle='#fff'; g.fillText(m.k, lx, ly-h/2+h*0.78);
     });
     const c = customers.find(c=>c.id===v.customerId);
     cv.toBlob(b=>{
